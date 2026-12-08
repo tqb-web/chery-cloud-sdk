@@ -78,7 +78,7 @@ struct LoginView: View {
           .disabled(!canSubmit)
           .padding(.top, 22)
 
-          Text("仅用于本人拥有或已授权的账号和车辆\n登录态只保存在本机内存中")
+          Text("仅用于本人拥有或已授权的账号和车辆\n登录态加密保存在本机钥匙串")
             .font(.caption2)
             .foregroundColor(.secondary)
             .multilineTextAlignment(.center)

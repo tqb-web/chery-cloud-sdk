@@ -65,8 +65,10 @@ final class CarStore: ObservableObject {
   @Published var snapshot = CarSnapshot()
   @Published var busy = false
   @Published var message = ""
+  @Published var restoring = true
 
   private var client: CheryClient?
+  private var restored = false
   private static let intFormatter: NumberFormatter = {
     let formatter = NumberFormatter()
     formatter.numberStyle = .decimal
@@ -84,13 +86,45 @@ final class CarStore: ObservableObject {
       try await instance.login(phone: phone, password: password)
       client = instance
       loggedIn = true
+      saveSession(await instance.exportSession())
       try await loadVehicles()
     } catch {
       message = describe(error)
     }
   }
 
+  /// 启动时从 Keychain 恢复登录态；token 失效会自动退回登录页。
+  func restore() async {
+    guard !restored else { return }
+    restored = true
+    defer { restoring = false }
+    guard let data = SessionVault.load() else { return }
+    guard let session = try? JSONDecoder().decode(Session.self, from: data),
+      let instance = try? CheryClient(config: .bundled())
+    else {
+      SessionVault.clear()
+      return
+    }
+    do {
+      try await instance.importSession(session)
+    } catch {
+      SessionVault.clear()
+      return
+    }
+    client = instance
+    loggedIn = true
+    do {
+      try await loadVehicles()
+    } catch {
+      handle(error)
+    }
+  }
+
   func logout() {
+    if let client {
+      Task { try? await client.clearSession() }
+    }
+    SessionVault.clear()
     client = nil
     loggedIn = false
     vehicles = []
@@ -117,6 +151,7 @@ final class CarStore: ObservableObject {
     if selectedVehicle == nil {
       selectedVehicle = vehicles.first
     }
+    await persistSession()
   }
 
   func refresh(_ vehicle: VehicleItem) async {
@@ -142,8 +177,9 @@ final class CarStore: ObservableObject {
       } else {
         tyreWarning = nil
       }
+      await persistSession()
     } catch {
-      message = describe(error)
+      handle(error)
     }
   }
 
@@ -156,8 +192,9 @@ final class CarStore: ObservableObject {
       let ticket = try await client.lock(vin: vehicle.vin)
       let receipt = try await client.waitForCommand(ticket)
       message = "锁车：\(receipt.status)"
+      await persistSession()
     } catch {
-      message = describe(error)
+      handle(error)
     }
   }
 
@@ -171,8 +208,9 @@ final class CarStore: ObservableObject {
       let ticket = try await client.submitUnverified(action: action, params: params, vin: vehicle.vin)
       let receipt = try await client.waitForCommand(ticket)
       message = "\(title)：\(receipt.status)"
+      await persistSession()
     } catch {
-      message = describe(error)
+      handle(error)
     }
   }
 
@@ -243,6 +281,26 @@ final class CarStore: ObservableObject {
   private func readable(_ value: JSON, unit: String) -> String {
     let text = value.text
     return text.isEmpty ? "未知" : "\(text) \(unit)"
+  }
+
+  /// token 刷新后重新导出，避免重启后用到旧的 refreshToken。
+  private func persistSession() async {
+    guard let client else { return }
+    saveSession(await client.exportSession())
+  }
+
+  private func saveSession(_ session: Session) {
+    guard let data = try? JSONEncoder().encode(session) else { return }
+    SessionVault.save(data)
+  }
+
+  private func handle(_ error: Error) {
+    if let cheryError = error as? CheryError, case .authentication = cheryError {
+      logout()
+      message = "登录已过期，请重新登录"
+    } else {
+      message = describe(error)
+    }
   }
 
   private func describe(_ error: Error) -> String {

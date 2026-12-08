@@ -18,10 +18,18 @@ struct RootView: View {
   @EnvironmentObject private var store: CarStore
 
   var body: some View {
-    if store.loggedIn {
-      MainTabView()
-    } else {
-      LoginView()
+    Group {
+      if store.restoring {
+        ZStack {
+          Theme.background.ignoresSafeArea()
+          ProgressView()
+        }
+      } else if store.loggedIn {
+        MainTabView()
+      } else {
+        LoginView()
+      }
     }
+    .task { await store.restore() }
   }
 }
